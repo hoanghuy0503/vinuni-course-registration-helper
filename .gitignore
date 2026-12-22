@@ -1,0 +1,9 @@
+# Phiên đăng nhập — chứa cookie, KHÔNG commit
+storage_state.json
+# Log và dữ liệu debug (có thể chứa thông tin cá nhân)
+log.txt
+debug/
+.venv/
+__pycache__/
+storage_state.json.tmp
+.DS_Store
