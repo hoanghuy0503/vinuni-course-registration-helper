@@ -1,20 +1,15 @@
-// Đọc trang đăng ký. File này KHÔNG bấm nút Đăng ký / Xác nhận / Hủy ở bất kỳ đâu;
-// thao tác duy nhất lên trang là gõ mã môn vào ô tìm kiếm và bấm nút kính lúp cạnh nó.
+// Đọc và thao tác trên trang đăng ký. Nút Đăng ký / Xác nhận chỉ được bấm trong
+// pressRegister và pressConfirm, và chỉ khi đúng mã lớp. Không có chỗ nào hủy môn đã đăng ký.
 const Page = (() => {
-  const { norm, REGISTER, CONFIRM, statusFromLabel } = Logic;
+  const { norm, REGISTER, CONFIRM, CANCEL, statusFromLabel } = Logic;
   const visible = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
   const isRegistrationPage = () => /\/dang-ky-tin-chi\/?$/.test(location.pathname);
   const cellsOf = (row) => [...row.querySelectorAll(":scope > td, :scope > [role=cell], :scope > [role=gridcell]")];
   const rows = () => [...document.querySelectorAll("tr, [role=row]")].filter((r) => visible(r) && cellsOf(r).length > 1);
 
-  function rowsOf(code, section) {
-    return rows().filter((row) => {
-      const texts = cellsOf(row).map((c) => norm(c.textContent));
-      const codeAt = texts.indexOf(norm(code));
-      // Tìm mã lớp ở các cột sau mã môn, để mã ngắn như "1" không khớp nhầm cột TT
-      return codeAt >= 0 && (!section || texts.indexOf(norm(section), codeAt + 1) > codeAt);
-    });
-  }
+  // Dòng có ô đúng bằng mã lớp. Bỏ ô đầu tiên vì đó là số thứ tự.
+  const rowsOf = (section) =>
+    rows().filter((row) => cellsOf(row).slice(1).some((c) => norm(c.textContent) === norm(section)));
 
   function registerButton(row) {
     return [...row.querySelectorAll("button, [role=button], a")].find((b) => REGISTER.includes(norm(b.textContent))) || null;
@@ -32,18 +27,15 @@ const Page = (() => {
   }
 
   // Lớp có thể nằm ở cả bảng lớp mở và bảng đã đăng ký: "đã đăng ký" ở bất kỳ bảng nào là đủ.
-  function sectionInfo(code, section) {
-    const found = rowsOf(code, section).map((row) => ({ row, status: rowStatus(row) }));
+  function sectionInfo(section) {
+    const found = rowsOf(section).map((row) => ({ row, status: rowStatus(row) }));
     return found.find((f) => f.status === "registered") || found[0] || { row: null, status: "missing" };
   }
 
-  const registeredRow = (code) => rowsOf(code).find((r) => rowStatus(r) === "registered") || null;
-
-  // Trang có 2 ô tìm kiếm giống nhau; ô của bảng lớp mở đứng trước.
-  function searchInput() {
-    return [...document.querySelectorAll("input")].find(
-      (i) => visible(i) && /^(tìm theo|search by)/.test(norm(i.placeholder))) || null;
-  }
+  // Trang có 2 ô tìm kiếm giống nhau; ô của bảng lớp mở đứng trước, ô sau thuộc bảng đã đăng ký.
+  const searchInputs = () => [...document.querySelectorAll("input")].filter(
+    (i) => visible(i) && /^(tìm theo|search by)/.test(norm(i.placeholder)));
+  const searchInput = () => searchInputs()[0] || null;
 
   function typeSearch(text) {
     const input = searchInput();
@@ -80,6 +72,29 @@ const Page = (() => {
   const dialogMatches = (dialog, section) =>
     [...dialog.querySelectorAll("*")].some((el) => norm(el.textContent) === norm(section));
 
+  function pressRegister(section) {
+    const { row, status } = sectionInfo(section);
+    const button = row && status === "available" ? registerButton(row) : null;
+    if (!button || confirmDialog()) return false;
+    button.click();
+    return true;
+  }
+
+  function pressConfirm(section) {
+    const d = confirmDialog();
+    if (!d || d.button.disabled || !dialogMatches(d.dialog, section)) return false;
+    d.button.click();
+    return true;
+  }
+
+  // Đóng popup xác nhận còn treo của đúng lớp này (nút Hủy trong popup, không phải hủy môn)
+  function dismissDialog(section) {
+    const d = confirmDialog();
+    if (!d || !dialogMatches(d.dialog, section)) return;
+    const cancel = [...d.dialog.querySelectorAll("button")].find((b) => visible(b) && CANCEL.includes(norm(b.textContent)));
+    if (cancel) cancel.click();
+  }
+
   const captcha = () =>
     [...document.querySelectorAll("iframe")].some((f) => /^https:\/\/challenges\.cloudflare\.com\//.test(f.src) && visible(f)) ||
     /^(just a moment|chờ một chút)/i.test(document.title);
@@ -99,15 +114,15 @@ const Page = (() => {
     }).observe(document.body, { childList: true, subtree: true, characterData: false });
   }
 
-  // Bảng lớp mở (bảng đầu tiên sau ô tìm kiếm) đã lọc xong: mọi dòng đều là môn này
-  function filteredBy(code) {
-    const input = searchInput();
-    const first = input && rows().find((r) => input.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING);
-    const table = first && first.closest("table, [role=table], [role=grid]");
-    const list = table ? rows().filter((r) => table.contains(r)) : [];
-    return list.length > 0 && list.every((r) => cellsOf(r).some((c) => norm(c.textContent) === norm(code)));
+  // Nội dung bảng lớp mở, để biết kết quả tìm kiếm đã về hay chưa
+  function openList() {
+    const [first, second] = searchInputs();
+    const after = (a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
+    const list = first ? rows().filter((r) => after(first, r) && !(second && after(second, r))) : [];
+    const loading = [...document.querySelectorAll(".ant-spin-spinning, [aria-busy=true]")].some(visible);
+    return { text: list.map((r) => norm(r.textContent)).join("|"), empty: !list.length, loading };
   }
 
-  return { visible, isRegistrationPage, rows, filteredBy, sectionInfo, registeredRow, registerButton, typeSearch, clickSearchIcon,
-    confirmDialog, dialogMatches, captcha, showsTerm, watchMessages };
+  return { visible, isRegistrationPage, rows, openList, sectionInfo, registerButton, typeSearch, clickSearchIcon,
+    confirmDialog, dialogMatches, pressRegister, pressConfirm, dismissDialog, captcha, showsTerm, watchMessages };
 })();

@@ -10,6 +10,7 @@ const Logic = (() => {
   };
   const REGISTER = ["đăng ký", "register"];
   const CONFIRM = ["xác nhận", "confirm"];
+  const CANCEL = ["hủy", "huỷ", "cancel"];
 
   const STATUS_TEXT = {
     registered: "đã đăng ký",
@@ -38,20 +39,23 @@ const Logic = (() => {
     return null;
   }
 
-  // Mỗi dòng: "ARTS1030: AAASU261, AAASU262" (lớp chính trước, dự phòng sau)
+  // Mỗi dòng là một lớp muốn đăng ký, theo cột Mã lớp (Section Code): "CECS1031-SPR27-01".
+  // Muốn có lớp dự phòng thì ghi cùng dòng, cách nhau dấu phẩy: thử lần lượt, chỉ lấy một lớp.
+  // Kiểu cũ "ARTS1030: AAASU261" vẫn nhận, phần trước dấu hai chấm được bỏ qua.
   function parseCourses(text) {
     const courses = [];
     const errors = [];
+    const seen = new Set();
     text.split("\n").forEach((line, i) => {
       if (!line.trim() || line.trim().startsWith("#")) return;
-      const at = line.indexOf(":");
-      const code = at < 0 ? "" : line.slice(0, at).trim().toUpperCase();
-      const sections = at < 0 ? [] : [...new Set(line.slice(at + 1).split(/[,;]/).map((s) => s.trim().toUpperCase()).filter(Boolean))];
-      if (!code || !sections.length) errors.push(`Dòng ${i + 1} sai mẫu. Ví dụ đúng: ARTS1030: AAASU261, AAASU262`);
-      else if (courses.some((c) => c.code === code)) errors.push(`Dòng ${i + 1}: môn ${code} bị lặp`);
-      else courses.push({ code, sections });
+      const sections = [...new Set(line.slice(line.indexOf(":") + 1).split(/[,;\s]+/).map((s) => s.toUpperCase()).filter(Boolean))];
+      if (!sections.length) { errors.push(`Dòng ${i + 1} thiếu mã lớp. Ví dụ đúng: CECS1031-SPR27-01`); return; }
+      const dup = sections.find((s) => seen.has(s));
+      if (dup) { errors.push(`Dòng ${i + 1}: lớp ${dup} bị lặp`); return; }
+      sections.forEach((s) => seen.add(s));
+      courses.push({ code: sections[0], sections });
     });
-    if (!courses.length && !errors.length) errors.push("Chưa nhập môn nào.");
+    if (!courses.length && !errors.length) errors.push("Chưa nhập lớp nào.");
     return { courses, errors };
   }
 
@@ -80,6 +84,6 @@ const Logic = (() => {
     return (d ? `${d} ngày ` : "") + `${p(Math.floor(s / 3600) % 24)}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}`;
   }
 
-  return { norm, REGISTER, CONFIRM, STATUS_TEXT, statusFromLabel, classifyMessage, parseCourses, parseOpenTime, estimateOffset, formatLeft };
+  return { norm, REGISTER, CONFIRM, CANCEL, STATUS_TEXT, statusFromLabel, classifyMessage, parseCourses, parseOpenTime, estimateOffset, formatLeft };
 })();
 if (typeof module !== "undefined") module.exports = Logic;

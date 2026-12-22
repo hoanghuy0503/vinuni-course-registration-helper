@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Hỗ trợ đăng ký tín chỉ VinUni",
-  "version": "0.1.0",
-  "description": "Đếm ngược, tìm lớp theo thứ tự ưu tiên và làm nổi nút đăng ký. Bạn tự bấm nút.",
+  "version": "0.2.0",
+  "description": "Đếm ngược, tìm lớp theo thứ tự ưu tiên và đăng ký tự động hoặc làm nổi nút để bạn tự bấm.",
   "permissions": ["storage"],
   "content_scripts": [
     {
