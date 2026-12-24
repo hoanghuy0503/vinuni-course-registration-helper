@@ -34,7 +34,8 @@ const Logic = (() => {
     if (/trùng lịch|conflict/.test(t)) return "conflict";
     if (/tiên quyết|học trước|prerequisite|pre-study/.test(t)) return "prerequisite";
     if (/quá tải|thử lại|timeout|timed out|too many|try again|gián đoạn|network|\b50[0234]\b|\b429\b/.test(t)) return "retry";
-    if (/không thành công|thất bại|không thể|lỗi|vượt quá|unsuccessful|fail|error|cannot|exceed/.test(t)) return "error";
+    if (/vượt quá|exceed/.test(t)) return "limit";
+    if (/không thành công|thất bại|không thể|lỗi|unsuccessful|fail|error|cannot/.test(t)) return "error";
     if (/thành công|success/.test(t)) return "success";
     return null;
   }
@@ -84,6 +85,11 @@ const Logic = (() => {
     return (d ? `${d} ngày ` : "") + `${p(Math.floor(s / 3600) % 24)}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}`;
   }
 
-  return { norm, REGISTER, CONFIRM, CANCEL, STATUS_TEXT, statusFromLabel, classifyMessage, parseCourses, parseOpenTime, estimateOffset, formatLeft };
+  // Chỉ xét đúng tên class. "disabled:opacity-50" là kiểu hiển thị KHI bị khóa, không có nghĩa là đang khóa.
+  const LOCKED_CLASSES = ["disabled", "is-disabled", "btn-disabled", "ant-btn-disabled"];
+  const isLocked = ({ disabled, ariaDisabled, className }) =>
+    disabled === true || ariaDisabled === "true" || (className || "").split(/\s+/).some((c) => LOCKED_CLASSES.includes(c));
+
+  return { norm, isLocked, REGISTER, CONFIRM, CANCEL, STATUS_TEXT, statusFromLabel, classifyMessage, parseCourses, parseOpenTime, estimateOffset, formatLeft };
 })();
 if (typeof module !== "undefined") module.exports = Logic;

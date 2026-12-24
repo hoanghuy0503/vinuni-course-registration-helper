@@ -2,12 +2,16 @@
 (() => {
   const { $ } = Panel;
   const WARN_BEFORE = 120_000;   // báo trước giờ mở 2 phút
-  const SEARCH_GAP = 1500;       // hai lần tìm kiếm cách nhau ít nhất 1,5 giây
+  const SEARCH_GAP = 500;        // hai lần tìm kiếm cách nhau ít nhất 0,5 giây
+  const PREPARE_BEFORE = 20_000; // trước giờ mở 20 giây thì tìm sẵn lớp đầu tiên
   const RETRY_GAP = 1500;        // hai lần thử đăng ký cách nhau ít nhất 1,5 giây
+  const KEEP_TRYING = 5 * 60_000; // lớp chưa mở / chưa thấy: thử lại tối đa 5 phút sau giờ mở
+  const MISSING_ROUNDS = 3;      // không tìm thấy lớp thì chỉ thử lại vài lượt, có thể do nhập sai mã
+  const UNKNOWN_ERRORS = 3;      // lỗi không rõ nguyên nhân: thử 3 lần rồi mới chuyển lớp
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  let cfg = { openTime: "", term: "", coursesText: "", autoReload: true, auto: false, maxTries: 30 };
-  let run = { phase: "idle", results: {}, warned: false };  // phase: idle | waiting | running | dry | done
+  let cfg = { openTime: "", term: "", coursesText: "", auto: false, maxTries: 30 };
+  let run = { phase: "idle", results: {}, warned: false, round: 0 };  // phase: idle | waiting | running | dry | done
   let logs = [];
   let token = 0;                 // tăng lên để hủy vòng chạy cũ
   let offset = 0;
@@ -33,7 +37,7 @@
     const busy = ["waiting", "running", "dry"].includes(phase);
     $("form").hidden = busy;
     $("stop").hidden = !busy;
-    $("reload").hidden = !["waiting", "running"].includes(phase);
+    $("reload").hidden = phase !== "waiting";
     $("clockbox").hidden = phase !== "waiting";
     $("skip").hidden = true;
     const courses = Logic.parseCourses(cfg.coursesText).courses;
@@ -78,12 +82,14 @@
     log($("sync").textContent);
   }
 
+  const backoff = (n) => Math.min(10_000, 2000 * 2 ** n);   // 2, 4, 8, rồi 10 giây
+
   async function waitForOpen(my) {
     const openAt = Logic.parseOpenTime(cfg.openTime);
     if (now() < openAt) await syncClock(my);
-    let late = false;
+    const { courses } = Logic.parseCourses(cfg.coursesText);
+    let prepared = false;
     while (now() < openAt) {
-      late = true;
       const left = openAt - now();
       $("clock").textContent = Logic.formatLeft(left);
       if (left <= WARN_BEFORE && !run.warned) {
@@ -95,44 +101,70 @@
         Panel.status(run.reloaded ? "Phiên đăng nhập còn hiệu lực. Chờ mở cổng, giữ tab này hiển thị."
           : "Sắp mở cổng. Bấm \"Tải lại trang\" để chắc chắn bạn vẫn còn đăng nhập.", run.reloaded ? "" : "warn");
       else Panel.status("Đang chờ giờ mở. Giữ tab này hiển thị và đừng để máy ngủ.");
+      if (left <= PREPARE_BEFORE && !prepared) {
+        prepared = true;
+        if (await ensureTerm(my)) await search(my, courses[0].sections[0]);
+        else log(`Chưa chọn được học kỳ "${cfg.term}".`);
+        continue;
+      }
       await pause(my, Math.min(250, Math.max(20, left)));
     }
     log("Tới giờ mở cổng.");
+    run.openedAt = Date.now();
     setPhase("running");
-    if (late && cfg.autoReload) {
-      Panel.beep(3);
-      await save();
-      await sleep(400);
-      location.reload();
-      await sleep(60_000);       // trang đang tải lại, script mới sẽ chạy tiếp
+    Panel.beep(3);               // không tải lại trang: trang tự mở khóa nút khi tới giờ
+  }
+
+  // Trang luôn mở ở học kỳ hiện tại, nên phải chọn lại học kỳ cần đăng ký sau mỗi lần mở trang
+  async function ensureTerm(my) {
+    for (let i = 0; i < 3 && !Page.termSelected(cfg.term); i++) {
+      Page.openTermMenu();
+      await pause(my, 400);
+      if (!Page.pickTerm(cfg.term)) continue;
+      for (let w = 0; w < 3000 && !Page.termSelected(cfg.term); w += 200) await pause(my, 200);
+      if (Page.termSelected(cfg.term)) log(`Đã chọn học kỳ ${cfg.term}.`);
     }
+    return Page.termSelected(cfg.term);
   }
 
   async function waitForList(my) {
     const start = Date.now();
-    let told = "";
+    let told = "", triedTerm = false;
     for (;;) {
+      const termOk = Page.termSelected(cfg.term);
       const hasRows = Page.rows().length > 0;
-      if (hasRows && Page.showsTerm(cfg.term)) return;
-      const text = hasRows ? `Hãy chọn học kỳ "${cfg.term}" trên trang.` : "Đang chờ danh sách lớp hiện ra...";
-      const slow = hasRows || Date.now() - start > 15_000;
-      Panel.status(slow && !hasRows ? "Chưa thấy danh sách lớp. Chờ thêm, hoặc bấm \"Tải lại trang\"." : text, slow ? "warn" : "");
+      if (termOk && hasRows && !Page.openList().loading) return;
+      if (!termOk && hasRows && !triedTerm) { triedTerm = true; await ensureTerm(my); continue; }
+      const text = termOk || !hasRows ? "Đang chờ danh sách lớp hiện ra..." : `Hãy chọn học kỳ "${cfg.term}" trên trang.`;
+      const slow = (!termOk && hasRows) || Date.now() - start > 15_000;
+      Panel.status(slow && (termOk || !hasRows) ? "Chưa thấy danh sách lớp, có thể server đang chậm. Tôi vẫn chờ, bạn chỉ nên tải lại trang nếu trang trắng hẳn." : text, slow ? "warn" : "");
       if (slow && told !== text) { told = text; log(text); Panel.beep(2); }
       await pause(my, 300);
     }
   }
 
   // Gõ mã lớp vào ô tìm kiếm và chờ dòng của lớp đó hiện ra
-  async function search(my, section) {
+  // fresh: lấy dữ liệu mới bằng nút Reload Data của trang (không có nút đó thì tìm lại từ đầu)
+  async function search(my, section, fresh = false) {
     const found = () => !!Page.sectionInfo(section).row;
-    if (found()) return;
+    if (found() && !fresh) return;
     await pause(my, Math.max(0, lastSearch + SEARCH_GAP - Date.now()));
-    if (found()) return;
+    if (found() && !fresh) return;
+    if (fresh) {
+      await pause(my, Math.max(0, lastSearch + RETRY_GAP - Date.now()));
+      lastSearch = Date.now();
+      if (Page.reloadData()) {
+        await pause(my, 300);
+        for (let w = 0; w < 10_000 && (Page.openList().loading || Page.openList().empty); w += 150) await pause(my, 150);
+        if (found()) return;
+      } else Page.typeSearch("");
+      await pause(my, RETRY_GAP);
+    }
     const before = Page.openList().text;
     lastSearch = Date.now();
     if (!Page.typeSearch(section)) { log("Không thấy ô tìm kiếm trên trang."); return; }
     const start = Date.now();
-    let last = before, since = start, clicked = false;
+    let last = before, since = start;
     while (Date.now() - start < 20_000) {
       await pause(my, 150);
       if (found()) return;
@@ -143,8 +175,6 @@
       // Bảng trống thì chờ lâu hơn, vì có thể dữ liệu chưa về.
       if (list.text !== before && stable >= (list.empty ? 2500 : 1000)) return;
       if (list.text === before && stable >= 6000) return;
-      // Enter không ăn thì bấm kính lúp, đúng một lần
-      if (list.text === before && stable >= 1750 && !clicked) { clicked = true; lastSearch = Date.now(); Page.clickSearchIcon(); }
     }
   }
 
@@ -169,6 +199,7 @@
     log(auto ? `${label}: bắt đầu tự đăng ký.` : `${label}: mời bạn bấm Đăng ký.`);
     if (!auto) Panel.beep(1);
     skipped = false; message = null; confirmedAt = 0;
+    let errors = 0;
     let scrolled = false, wrongDialog = false, missingSince = 0, holdUntil = 0, okSince = 0;
     try {
       for (;;) {
@@ -182,7 +213,7 @@
           message = null;
           log(`Trang báo: ${text}`);
           if (kind === "success") okSince = Date.now();
-          else if (kind === "retry") { holdUntil = Date.now() + RETRY_GAP; confirmedAt = 0; }
+          else if (kind === "retry" || (auto && kind === "error" && ++errors < UNKNOWN_ERRORS)) { holdUntil = Date.now() + RETRY_GAP; confirmedAt = 0; }
           else return { ok: false, reason: text };
         }
         if (okSince && Date.now() - okSince > 5000) return { ok: true, reason: "Trang báo thành công, hãy kiểm tra lại danh sách" };
@@ -211,8 +242,8 @@
             auto = false;
             log(`${label}: popup sai mã lớp, tắt tự động cho lớp này.`);
           }
-          Panel.highlight(match ? dialog.button : null, "Bấm Xác nhận");
-          Panel.status(match ? `${label}\nBấm "Xác nhận" trong popup.` : `Popup này không phải lớp ${section}. Hãy bấm Hủy.`, "act");
+          Panel.highlight(match ? dialog.button : null, "Bấm để xác nhận");
+          Panel.status(match ? `${label}\nBấm nút xác nhận (Register) trong popup.` : `Popup này không phải lớp ${section}. Hãy bấm Hủy.`, "act");
           if (!match && !wrongDialog) { wrongDialog = true; log(`Popup không khớp lớp ${section}.`); Panel.beep(2); }
         } else if (okSince || (confirmedAt && Date.now() - confirmedAt < 8000)) {
           Panel.highlight(null);
@@ -242,7 +273,7 @@
           if (button) missingSince = 0;
           else if (!missingSince) missingSince = Date.now();
           else if (Date.now() - missingSince > 6000) {
-            if (row) return { ok: false, reason: Logic.STATUS_TEXT[status] };
+            if (row) return { ok: false, reason: Logic.STATUS_TEXT[status], soft: status };
             missingSince = 0; scrolled = false;
             await search(my, section);   // bạn đã đổi ô tìm kiếm hoặc sang trang khác
           }
@@ -256,7 +287,9 @@
     }
   }
 
-  async function processCourse(my, course, dry) {
+  // soft: lý do có thể tự hết (nút còn khóa, chưa thấy lớp), nên sẽ thử lại ở lượt sau
+  async function processCourse(my, course, dry, fresh) {
+    let soft = null;
     const registered = () => course.sections.find((s) => Page.sectionInfo(s).status === "registered");
     if (registered()) return { ok: true, section: registered(), reason: "Đã đăng ký từ trước" };
     const reasons = [];
@@ -264,11 +297,22 @@
       // Kết quả của lần thử trước có thể về muộn: đã có lớp thì không đăng ký thêm lớp nữa
       if (registered()) return { ok: true, section: registered(), reason: "Đã đăng ký" };
       Panel.status(`Lớp ${section}\nĐang tìm...`);
-      await search(my, section);
-      const status = await settledStatus(my, section);
+      await search(my, section, fresh);
+      let status = await settledStatus(my, section);
+      if (status === "missing" && !dry) {
+        log(`Lớp ${section}: chưa thấy, tìm lại lần nữa.`);
+        await search(my, section, true);
+        status = await settledStatus(my, section);
+      }
       log(`Lớp ${section}: ${Logic.STATUS_TEXT[status]}.`);
       if (status === "registered") return { ok: true, section, reason: "Đã đăng ký" };
-      if (status !== "available") { reasons.push(`${section}: ${Logic.STATUS_TEXT[status]}`); continue; }
+      if (["disabled", "unknown"].includes(status)) log(`Chi tiết nút của ${section}: ${Page.describe(section)}`);
+      const why = Page.lockReason(section);
+      if (why) log(`Trang ghi lý do khóa: ${why}`);
+      const permanent = /credit|tín chỉ|prerequisite|tiên quyết|học trước/i.test(why);   // chờ thêm cũng không mở
+      if (["disabled", "unknown"].includes(status)) soft = permanent ? soft : "locked";
+      else if (status === "missing") soft = soft || "missing";
+      if (status !== "available") { reasons.push(`${section}: ${Logic.STATUS_TEXT[status]}${why ? ` (${why})` : ""}`); continue; }
       if (dry) {
         const button = Page.registerButton(Page.sectionInfo(section).row);
         button.scrollIntoView({ block: "center", inline: "center" });
@@ -281,9 +325,10 @@
       const r = await registerSection(my, section);
       if (r.ok) return { ok: true, section, reason: r.reason };
       log(`Lớp ${section}: không được (${r.reason}).`);
+      if (r.soft) soft = "locked";
       reasons.push(`${section}: ${r.reason}`);
     }
-    return { ok: false, reason: reasons.join("; ") };
+    return { ok: false, reason: reasons.join("; "), soft };
   }
 
   async function execute() {
@@ -292,13 +337,27 @@
       if (run.phase === "waiting") await waitForOpen(my);
       const dry = run.phase === "dry";
       const { courses } = Logic.parseCourses(cfg.coursesText);
-      await waitForList(my);
-      for (const course of courses) {
-        if (run.results[course.code]) continue;   // đã xong trước khi tải lại trang
-        const r = await processCourse(my, course, dry);
-        run.results[course.code] = r;
-        Panel.results(courses, run.results);
-        log(`${course.code}: ${r.ok ? "OK " + r.section : "CHƯA ĐƯỢC"} (${r.reason})`);
+      const isSoft = (r) => r && !r.ok && r.soft && (r.soft !== "missing" || run.round < MISSING_ROUNDS);
+      for (;;) {
+        await waitForList(my);
+        for (const course of courses) {
+          const old = run.results[course.code];
+          if (old && (old.round === run.round || !old.soft)) continue;   // đã có kết quả, hoặc đã thử trong lượt này
+          const r = await processCourse(my, course, dry, run.round > 0);
+          run.results[course.code] = { ...r, round: run.round };
+          Panel.results(courses, run.results);
+          log(`${course.code}: ${r.ok ? "OK " + r.section : "CHƯA ĐƯỢC"} (${r.reason})`);
+        }
+        const left = courses.filter((c) => isSoft(run.results[c.code]));
+        if (dry || !left.length || Date.now() - run.openedAt > KEEP_TRYING) break;
+        const wait = backoff(run.round);
+        log(`Còn ${left.length} lớp chưa mở hoặc chưa thấy, thử lại sau ${wait / 1000} giây.`);
+        Panel.status(`Còn ${left.length} lớp chưa mở hoặc chưa thấy.\nTôi làm mới danh sách và thử lại sau ${wait / 1000} giây.`, "warn");
+        // Lớp nào không cần thử nữa thì giữ kết quả, để lượt sau bỏ qua
+        for (const c of courses) if (!left.includes(c)) run.results[c.code].soft = null;
+        run.round++;
+        await pause(my, wait);
+        while (Page.confirmDialog()) await pause(my, 300);   // bạn đang tự bấm
       }
       const ok = courses.filter((c) => run.results[c.code].ok).length;
       const text = dry ? `Chạy thử xong: ${ok}/${courses.length} lớp chọn được.`
@@ -321,7 +380,7 @@
     const { errors } = Logic.parseCourses(cfg.coursesText);
     if (phase === "waiting" && Number.isNaN(Logic.parseOpenTime(cfg.openTime))) errors.push("Chưa nhập giờ mở cổng.");
     if (errors.length) { Panel.status(errors.join("\n"), "warn"); return; }
-    run = { phase, offset, dry: phase === "dry", results: {}, warned: false, reloaded: false };
+    run = { phase, offset, dry: phase === "dry", results: {}, warned: false, reloaded: false, round: 0, openedAt: 0 };
     Panel.results([], {});
     log(phase === "dry" ? "Bắt đầu chạy thử." : `Bắt đầu chờ giờ mở ${cfg.openTime.replace("T", " ")}${cfg.auto ? ", tự động đăng ký" : ""}.`);
     setPhase(phase);
@@ -330,16 +389,16 @@
   }
 
   function readForm() {
-    cfg = { openTime: $("openTime").value, term: $("term").value.trim(), coursesText: $("courses").value, autoReload: $("autoReload").checked,
+    cfg = { openTime: $("openTime").value, term: $("term").value.trim(), coursesText: $("courses").value,
       auto: $("auto").checked, maxTries: Math.min(100, Math.max(1, parseInt($("maxTries").value, 10) || 30)) };
     save();
   }
 
   function wire() {
     $("openTime").value = cfg.openTime; $("term").value = cfg.term;
-    $("courses").value = cfg.coursesText; $("autoReload").checked = cfg.autoReload;
+    $("courses").value = cfg.coursesText;
     $("auto").checked = cfg.auto; $("maxTries").value = cfg.maxTries;
-    for (const id of ["openTime", "term", "courses", "autoReload", "auto", "maxTries"]) $(id).addEventListener("change", readForm);
+    for (const id of ["openTime", "term", "courses", "auto", "maxTries"]) $(id).addEventListener("change", readForm);
     $("start").onclick = () => start("waiting");
     $("dry").onclick = () => start("dry");
     $("beep").onclick = () => setTimeout(() => Panel.beep(3), 100);
@@ -350,6 +409,7 @@
     $("retry").onclick = () => {
       for (const [code, r] of Object.entries(run.results)) if (!r.ok) delete run.results[code];
       log("Thử lại các lớp chưa được.");
+      run.round = 0; run.openedAt = Date.now();
       setPhase("running"); execute();
     };
     $("clearLog").onclick = () => { logs = []; $("log").textContent = ""; save(); };
@@ -375,7 +435,7 @@
     // Nhận biết lúc BẠN bấm Xác nhận, để chỉ đọc thông báo liên quan
     window.addEventListener("click", (e) => {
       const b = e.target instanceof Element && e.target.closest("button");
-      if (e.isTrusted && b && Logic.CONFIRM.includes(Logic.norm(b.textContent))) { confirmedAt = Date.now(); log("Bạn đã bấm Xác nhận."); }
+      if (e.isTrusted && b && Page.confirmDialog()?.button === b) { confirmedAt = Date.now(); log("Bạn đã bấm Xác nhận."); }
     }, true);
     Page.watchMessages((text) => {
       if (!confirmedAt || Date.now() - confirmedAt > 30_000) return;

@@ -15,6 +15,24 @@ const Page = (() => {
     return [...row.querySelectorAll("button, [role=button], a")].find((b) => REGISTER.includes(norm(b.textContent))) || null;
   }
 
+  const lockInfo = (btn) => ({ disabled: btn.disabled, ariaDisabled: btn.getAttribute("aria-disabled") || (btn.hasAttribute("data-disabled") ? "true" : null), className: btn.getAttribute("class") || "" });
+
+  // Ghi vào nhật ký để biết vì sao một dòng bị đọc là khóa hoặc không rõ
+  function describe(section) {
+    const { row } = sectionInfo(section);
+    if (!row) return "";
+    const btn = registerButton(row);
+    return btn ? JSON.stringify(lockInfo(btn)) : "ô cuối: " + norm(cellsOf(row).pop().textContent).slice(0, 80);
+  }
+
+  // Trang ghi lý do khóa trong aria-label của nút, ví dụ "You have registered for more than the maximum number of credits"
+  function lockReason(section) {
+    const { row, status } = sectionInfo(section);
+    const btn = row && status === "disabled" ? registerButton(row) : null;
+    const text = btn ? (btn.getAttribute("aria-label") || btn.title || "").trim() : "";
+    return REGISTER.includes(norm(text)) ? "" : text;
+  }
+
   function rowStatus(row) {
     for (const el of row.querySelectorAll("*")) {
       const s = statusFromLabel(el.textContent);
@@ -22,8 +40,7 @@ const Page = (() => {
     }
     const btn = registerButton(row);
     if (!btn) return "unknown";
-    const locked = btn.disabled || btn.getAttribute("aria-disabled") === "true" || /\bdisabled\b/.test(btn.className);
-    return locked ? "disabled" : "available";
+    return Logic.isLocked(lockInfo(btn)) ? "disabled" : "available";
   }
 
   // Lớp có thể nằm ở cả bảng lớp mở và bảng đã đăng ký: "đã đăng ký" ở bất kỳ bảng nào là đủ.
@@ -47,30 +64,51 @@ const Page = (() => {
     return true;
   }
 
-  function clickSearchIcon() {
-    const input = searchInput();
-    let box = input && input.parentElement;
-    for (let i = 0; box && i < 4; i++, box = box.parentElement) {
-      const buttons = [...box.querySelectorAll("button")];
-      // Chỉ bấm khi trong khung đó có đúng 1 nút, và nút không có chữ (nút kính lúp)
-      if (buttons.length === 1 && !norm(buttons[0].textContent)) { buttons[0].click(); return true; }
-      if (buttons.length) return false;
-    }
-    return false;
+  // Nút "Reload Data" của bảng lớp mở: làm mới danh sách mà không tải lại trang
+  function reloadData() {
+    const [first, second] = searchInputs();
+    if (!first) return false;
+    const after = (a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
+    const btn = [...document.querySelectorAll("button")].find((b) => visible(b) && !b.disabled && after(first, b) && !(second && after(second, b)) &&
+      /^(reload|tải lại|làm mới|refresh)/.test(norm(b.getAttribute("aria-label") || b.title)));
+    if (btn) btn.click();
+    return !!btn;
   }
 
-  // Popup "Thông báo xác nhận"
+  // Nút chọn học kỳ ở góc trên, chữ trên nút là học kỳ đang chọn
+  const termButton = () => [...document.querySelectorAll("[data-slot=dropdown-menu-trigger], [aria-haspopup=menu]")]
+    .find((b) => visible(b) && /^\D+\d{4}(\s*-\s*\d{4})?$/.test(b.textContent.trim())) || null;
+  const termSelected = (term) => {
+    if (!term) return true;
+    const b = termButton();
+    return norm(b ? b.textContent : document.body.innerText).includes(norm(term));
+  };
+  function openTermMenu() {
+    const b = termButton();
+    if (!b) return;
+    b.focus();
+    b.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
+  }
+  function pickTerm(term) {
+    const item = [...document.querySelectorAll("[role=menuitemradio], [role=menuitem], [role=option]")].find((e) => norm(e.textContent) === norm(term));
+    if (item) item.click();
+    return !!item;
+  }
+
+  // Popup "Confirmation Message". Trên trang thật nút xác nhận ghi "Register"; handbook ghi "Confirm".
+  // So khớp đúng cả chữ nên không nhầm sang "Audit Registration".
   function confirmDialog() {
-    for (const d of document.querySelectorAll("[role=dialog], .ant-modal, .modal")) {
+    for (const d of document.querySelectorAll("[role=dialog], [role=alertdialog], [data-slot$=dialog-content], .ant-modal, .modal")) {
       if (!visible(d)) continue;
-      const button = [...d.querySelectorAll("button")].find((b) => visible(b) && CONFIRM.includes(norm(b.textContent)));
+      const button = [...d.querySelectorAll("button")].find((b) => visible(b) && [...CONFIRM, ...REGISTER].includes(norm(b.textContent)));
       if (button) return { dialog: d, button };
     }
     return null;
   }
 
   const dialogMatches = (dialog, section) =>
-    [...dialog.querySelectorAll("*")].some((el) => norm(el.textContent) === norm(section));
+    [...dialog.querySelectorAll("*")].some((el) => norm(el.textContent) === norm(section)) ||
+    norm(dialog.innerText).split(/[\s,;:()"']+/).includes(norm(section));   // mã lớp nằm chung dòng với chữ khác
 
   function pressRegister(section) {
     const { row, status } = sectionInfo(section);
@@ -99,8 +137,6 @@ const Page = (() => {
     [...document.querySelectorAll("iframe")].some((f) => /^https:\/\/challenges\.cloudflare\.com\//.test(f.src) && visible(f)) ||
     /^(just a moment|chờ một chút)/i.test(document.title);
 
-  const showsTerm = (term) => !term || norm(document.body.innerText).includes(norm(term));
-
   // Gọi cb(text) cho mỗi thông báo mới hiện ra ngoài bảng
   function watchMessages(cb) {
     new MutationObserver((muts) => {
@@ -119,10 +155,10 @@ const Page = (() => {
     const [first, second] = searchInputs();
     const after = (a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
     const list = first ? rows().filter((r) => after(first, r) && !(second && after(second, r))) : [];
-    const loading = [...document.querySelectorAll(".ant-spin-spinning, [aria-busy=true]")].some(visible);
+    const loading = [...document.querySelectorAll(".ant-spin-spinning, [aria-busy=true], [data-slot=skeleton], .animate-spin")].some(visible);
     return { text: list.map((r) => norm(r.textContent)).join("|"), empty: !list.length, loading };
   }
 
-  return { visible, isRegistrationPage, rows, openList, sectionInfo, registerButton, typeSearch, clickSearchIcon,
-    confirmDialog, dialogMatches, pressRegister, pressConfirm, dismissDialog, captcha, showsTerm, watchMessages };
+  return { visible, isRegistrationPage, rows, openList, describe, sectionInfo, registerButton, typeSearch, reloadData, lockReason, termSelected, openTermMenu, pickTerm,
+    confirmDialog, dialogMatches, pressRegister, pressConfirm, dismissDialog, captcha, watchMessages };
 })();

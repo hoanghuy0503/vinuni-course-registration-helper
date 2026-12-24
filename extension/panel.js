@@ -46,11 +46,10 @@ const Panel = (() => {
       </div>
       <div id="form" class="body" style="padding:0">
         <label>Giờ mở cổng (giờ Việt Nam)<input id="openTime" type="datetime-local" step="1"></label>
-        <label>Học kỳ, đúng như trên trang<input id="term" placeholder="Ví dụ: Spring 2027"></label>
+        <label>Học kỳ, đúng như trên trang (tự chọn giúp bạn)<input id="term" placeholder="Ví dụ: Spring 2027"></label>
         <label>Mã lớp muốn đăng ký, mỗi dòng một lớp<textarea id="courses" spellcheck="false" placeholder="CECS1031-SPR27-01"></textarea></label>
         <label class="check"><input id="auto" type="checkbox"> Tự động đăng ký (tự bấm Đăng ký và Xác nhận)</label>
         <label>Số lần thử tối đa mỗi lớp<input id="maxTries" type="number" min="1" max="100"></label>
-        <label class="check"><input id="autoReload" type="checkbox"> Tự tải lại trang một lần khi mở cổng</label>
         <div class="row"><button id="start" class="main">Bắt đầu chờ giờ mở</button><button id="dry">Chạy thử</button><button id="beep">Thử âm thanh</button></div>
       </div>
       <table id="results" hidden></table>
