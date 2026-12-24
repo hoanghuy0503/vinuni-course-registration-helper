@@ -9,7 +9,7 @@ Có hai chế độ:
 
 Extension không đăng nhập thay bạn, không xử lý CAPTCHA và không bao giờ hủy môn đã đăng ký.
 
-> **Trạng thái: bản thử nghiệm.** Bản 0.4.0 được chỉnh theo cấu trúc trang thật (tháng 12/2026): bảng lớp, tìm kiếm, chọn học kỳ và popup xác nhận. Tuy vậy, extension chưa từng tự đăng ký thành công một lớp nào trên trang thật. Hãy bấm **Chạy thử** trước ngày đăng ký, và luôn sẵn sàng đăng ký bằng tay.
+> **Trạng thái: bản thử nghiệm.** Bản 0.4.0 được chỉnh theo cấu trúc trang thật (tháng 12/2026): bảng lớp, tìm kiếm, chọn học kỳ và popup xác nhận. Chế độ tự động đã đăng ký thành công một lớp trên trang thật khi cổng đang mở. Extension chưa được thử đúng thời điểm mở cổng, lúc nhiều người đăng ký cùng lúc. Hãy bấm **Chạy thử** trước ngày đăng ký, và luôn sẵn sàng đăng ký bằng tay.
 >
 > Đây là dự án cá nhân, không phải sản phẩm của VinUniversity. Hãy tự kiểm tra quy định đăng ký tín chỉ của trường trước khi dùng.
 
